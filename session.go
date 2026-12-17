@@ -162,12 +162,18 @@ func (q *session) handleResponse(message []byte, receiveTimestamp time.Time) {
 }
 
 func (q *session) sendCancelRequest(requestID int) {
+	if q.closedWithError() != nil {
+		return
+	}
 	go func() {
 		request := rpcInvocationRequest{Handle: -1, ID: q.takeRequestID(), Method: "CancelRequest", Params: []interface{}{requestID}}
 		socketOutput := &socketOutput{rpcInvocationRequest: request, JSONRPC: "2.0"}
 		message, _ := json.Marshal(socketOutput)
 
-		q.outgoingMessages <- message
+		select {
+		case q.outgoingMessages <- message:
+		case <-q.disconnectedFromServerCh:
+		}
 	}()
 }
 
@@ -180,7 +186,8 @@ func (q *session) invokeRPC(ctx context.Context, invocation *Invocation) *Invoca
 		params = []interface{}{}
 	}
 
-	if closedError := q.closedWithError(); closedError != nil {
+	pendingCall, closedError := q.registerPendingCall(ctx)
+	if closedError != nil {
 		if metricsCollector := getMetricsCollector(ctx); metricsCollector != nil {
 			// Store metrics if requested in the context
 			metricsCollector.Lock()
@@ -197,7 +204,6 @@ func (q *session) invokeRPC(ctx context.Context, invocation *Invocation) *Invoca
 	}
 
 	// Send message
-	pendingCall := q.registerPendingCall(ctx)
 	request := rpcInvocationRequest{Handle: invocation.RemoteObject.Handle, ID: pendingCall.ID, Method: invocation.Method, Params: params}
 	socketOutput := &socketOutput{rpcInvocationRequest: request, JSONRPC: "2.0"}
 	message, err := marshal(socketOutput)
@@ -211,7 +217,14 @@ func (q *session) invokeRPC(ctx context.Context, invocation *Invocation) *Invoca
 
 	sendTimestamp := time.Now()
 	requestMessageSize := len(message)
-	q.outgoingMessages <- message
+	select {
+	case q.outgoingMessages <- message:
+	case err := <-pendingCall.Done:
+		return &InvocationResponse{Result: nil, RequestID: pendingCall.ID, Error: err}
+	case <-ctx.Done():
+		q.removePendingCall(pendingCall.ID)
+		return &InvocationResponse{Result: nil, RequestID: pendingCall.ID, Error: ctx.Err()}
+	}
 
 	if metricsCollector := getMetricsCollector(ctx); metricsCollector != nil {
 		defer func() {

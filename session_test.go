@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"runtime"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -103,4 +106,97 @@ func TestRpcInvocationNilResult(t *testing.T) {
 	assert.NotPanics(t, func() {
 		assert.ErrorContains(t, rpcObject.RPC(context.Background(), "DummyQixMethod", &resultHolder), `"result": null`)
 	})
+}
+
+type closingSocket struct {
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+func newClosingSocket() *closingSocket {
+	return &closingSocket{closed: make(chan struct{})}
+}
+
+func (s *closingSocket) WriteMessage(int, []byte) error {
+	select {
+	case <-s.closed:
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+func (s *closingSocket) ReadMessage() (int, []byte, error) {
+	<-s.closed
+	return 0, nil, context.Canceled
+}
+
+func (s *closingSocket) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+func TestRpcInvocationDuringDisconnectDoesNotHang(t *testing.T) {
+	const workers = 100
+	for attempt := 0; attempt < 10; attempt++ {
+		session := newSession(&Dialer{
+			CreateSocket: func(ctx context.Context, url string, header http.Header) (Socket, error) {
+				return newClosingSocket(), nil
+			},
+		})
+		_ = session.connect(context.Background(), "", nil)
+		rpcObject := session.getRemoteObject(&ObjectInterface{Handle: -1})
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func() {
+				defer wg.Done()
+				<-start
+				_ = rpcObject.RPC(context.Background(), "DummyQixMethod", nil)
+			}()
+		}
+
+		close(start)
+		session.DisconnectFromServer()
+
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("attempt %d: RPC calls hung after DisconnectFromServer (pendingCallCount=%d)", attempt, session.pendingCallCount())
+		}
+		assert.Equal(t, 0, session.pendingCallCount())
+	}
+}
+
+func TestSendCancelRequestDoesNotLeakAfterDisconnect(t *testing.T) {
+	session, _, _ := createAndConnectSession()
+	session.DisconnectFromServer()
+
+	// Fill outgoingMessages to simulate a full buffer after the writer has exited
+	for len(session.outgoingMessages) < cap(session.outgoingMessages) {
+		session.outgoingMessages <- []byte(`{}`)
+	}
+
+	before := runtime.NumGoroutine()
+	const cancels = 10
+	for i := 0; i < cancels; i++ {
+		session.sendCancelRequest(i + 1)
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if runtime.NumGoroutine() <= before {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("sendCancelRequest leaked goroutines after disconnect: before=%d after=%d", before, runtime.NumGoroutine())
 }
