@@ -2,6 +2,7 @@ package enigma
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -45,4 +46,27 @@ func TestSessionChangeLists(t *testing.T) {
 	s.CloseChangeListsChannel(pushedChangeListsChannel)
 	s.CloseChangeListsChannel(allChangeListsChannel)
 	assert.Equal(t, len(s.channels), 0)
+}
+
+func TestEmitChangeListsDoesNotBlockOnFullChannel(t *testing.T) {
+	s := newSessionChangeLists()
+	ch := s.ChangeListsChannel(false)
+
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < cap(ch)+10; i++ {
+			s.emitChangeLists([]int{i}, nil, nil, false)
+		}
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("emitChangeLists blocked on a full channel")
+	}
+
+	assert.Len(t, ch, cap(ch))
+	s.CloseChangeListsChannel(ch)
+	assert.Empty(t, s.channels)
 }
