@@ -97,6 +97,7 @@ func (q *session) mainSessionLoop() {
 				err := socket.WriteMessage(1, outgoingMessage)
 				if err != nil {
 					socketError <- err
+					_ = socket.Close()
 					return
 				}
 			}
@@ -116,7 +117,12 @@ func (q *session) mainSessionLoop() {
 				_, message, err := socket.ReadMessage()
 				receiveTimestamp := time.Now()
 				if err != nil {
-					socketError <- err
+					select {
+					case writeErr := <-socketError:
+						err = writeErr
+					default:
+						socketError <- err
+					}
 					q.closeAllPendingCallsWithError(err)
 					q.signalAllObjectsClosed()
 					return
