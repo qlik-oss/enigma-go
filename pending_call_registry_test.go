@@ -14,10 +14,13 @@ func TestPendingCallRegistry(t *testing.T) {
 	pcr := newPendingCallRegistry()
 
 	// Register calls
-	pc1 := pcr.registerPendingCall(ctx)
+	pc1, err := pcr.registerPendingCall(ctx)
+	assert.NoError(t, err)
 	ctxWithReservedRequestID, reservedRequestID := pcr.WithReservedRequestID(ctx)
-	pc2 := pcr.registerPendingCall(ctx)
-	pc3 := pcr.registerPendingCall(ctxWithReservedRequestID)
+	pc2, err := pcr.registerPendingCall(ctx)
+	assert.NoError(t, err)
+	pc3, err := pcr.registerPendingCall(ctxWithReservedRequestID)
+	assert.NoError(t, err)
 
 	// Check that the third registered call actually uses the reserved request id
 	assert.Equal(t, reservedRequestID, pc3.ID)

@@ -33,9 +33,12 @@ func (q *pendingCallRegistry) takeRequestID() int {
 	return q.callIDSeq
 }
 
-func (q *pendingCallRegistry) registerPendingCall(ctx context.Context) *pendingCall {
+func (q *pendingCallRegistry) registerPendingCall(ctx context.Context) (*pendingCall, error) {
 	q.mutex.Lock()
 	defer q.mutex.Unlock()
+	if q.terminalError != nil {
+		return nil, q.terminalError
+	}
 	reservedRequestID := ctx.Value(reservedRequestIDKey{})
 	var id int
 	if reservedRequestID != nil {
@@ -46,7 +49,7 @@ func (q *pendingCallRegistry) registerPendingCall(ctx context.Context) *pendingC
 	}
 	pendingCall := &pendingCall{Done: make(chan error, 10), ID: id}
 	q.pendingCalls[id] = pendingCall
-	return pendingCall
+	return pendingCall, nil
 }
 
 func (q *pendingCallRegistry) removePendingCall(id int) *pendingCall {
