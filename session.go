@@ -202,6 +202,7 @@ func (q *session) invokeRPC(ctx context.Context, invocation *Invocation) *Invoca
 	socketOutput := &socketOutput{rpcInvocationRequest: request, JSONRPC: "2.0"}
 	message, err := marshal(socketOutput)
 	if err != nil {
+		q.removePendingCall(pendingCall.ID)
 		return &InvocationResponse{Result: nil, RequestID: pendingCall.ID, Error: err}
 	}
 
@@ -282,12 +283,15 @@ func marshal(i interface{}) ([]byte, error) {
 	encoder := json.NewEncoder(&buf)
 	encoder.SetEscapeHTML(false)
 	err := encoder.Encode(i)
+	if err != nil {
+		return nil, err
+	}
 	b := buf.Bytes()
 	// Without html-escaping we might get a trailing newline.
-	if b[len(b)-1] == byte('\n') {
+	if len(b) > 0 && b[len(b)-1] == byte('\n') {
 		b = b[:len(b)-1] // (In that case remove it!)
 	}
-	return b, err
+	return b, nil
 }
 
 func newSession(dialer *Dialer) *session {

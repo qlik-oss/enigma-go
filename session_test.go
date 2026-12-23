@@ -3,6 +3,7 @@ package enigma
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"reflect"
 	"testing"
@@ -103,4 +104,16 @@ func TestRpcInvocationNilResult(t *testing.T) {
 	assert.NotPanics(t, func() {
 		assert.ErrorContains(t, rpcObject.RPC(context.Background(), "DummyQixMethod", &resultHolder), `"result": null`)
 	})
+}
+
+func TestRpcInvocationMarshalError(t *testing.T) {
+	session, _, rpcObject := createAndConnectSession()
+	defer session.DisconnectFromServer()
+
+	var rpcErr error
+	assert.NotPanics(t, func() {
+		rpcErr = rpcObject.RPC(context.Background(), "DummyQixMethod", nil, math.NaN())
+	})
+	assert.Error(t, rpcErr)
+	assert.Equal(t, 0, session.pendingCallCount())
 }
