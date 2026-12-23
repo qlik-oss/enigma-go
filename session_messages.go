@@ -31,13 +31,20 @@ func (entry *sessionMessageChannelEntry) emitSessionEvent(sessionEvent SessionMe
 	if len(entry.topics) > 0 && entry.topics[0] != "*" {
 		for _, topic := range entry.topics {
 			if sessionEvent.Topic == topic {
-				entry.channel <- sessionEvent
+				// Never block, this runs on the goroutine that reads from the socket
+				select {
+				case entry.channel <- sessionEvent:
+				default:
+				}
 				break
 			}
 		}
 	} else {
 		// Send all events if no limiting is supplied
-		entry.channel <- sessionEvent
+		select {
+		case entry.channel <- sessionEvent:
+		default:
+		}
 	}
 }
 

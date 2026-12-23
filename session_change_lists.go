@@ -23,7 +23,11 @@ func (e *sessionChangeLists) emitChangeLists(changed, closed, suspended []int, p
 
 		for channelEntry := range e.channels {
 			if pushed || !channelEntry.pushedOnly {
-				channelEntry.channel <- ChangeLists{Changed: changed, Closed: closed, Suspended: suspended}
+				// Never block, this runs on the goroutine that reads from the socket
+				select {
+				case channelEntry.channel <- ChangeLists{Changed: changed, Closed: closed, Suspended: suspended}:
+				default:
+				}
 			}
 		}
 	}
