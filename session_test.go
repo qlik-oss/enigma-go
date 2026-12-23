@@ -3,9 +3,12 @@ package enigma
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -103,4 +106,57 @@ func TestRpcInvocationNilResult(t *testing.T) {
 	assert.NotPanics(t, func() {
 		assert.ErrorContains(t, rpcObject.RPC(context.Background(), "DummyQixMethod", &resultHolder), `"result": null`)
 	})
+}
+
+type writeFailSocket struct {
+	writeErr  error
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+func (s *writeFailSocket) WriteMessage(int, []byte) error {
+	return s.writeErr
+}
+
+func (s *writeFailSocket) ReadMessage() (int, []byte, error) {
+	<-s.closed
+	return 0, nil, errors.New("socket closed")
+}
+
+func (s *writeFailSocket) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+func TestWriteErrorUnblocksReaderAndFailsPendingRPC(t *testing.T) {
+	writeErr := errors.New("write failed")
+	sock := &writeFailSocket{writeErr: writeErr, closed: make(chan struct{})}
+	session := newSession(&Dialer{
+		CreateSocket: func(ctx context.Context, url string, header http.Header) (Socket, error) {
+			return sock, nil
+		},
+	})
+	_ = session.connect(context.Background(), "", nil)
+	rpcObject := session.getRemoteObject(&ObjectInterface{Handle: -1})
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- rpcObject.RPC(context.Background(), "DummyQixMethod", nil)
+	}()
+
+	select {
+	case err := <-errCh:
+		assert.ErrorIs(t, err, writeErr)
+	case <-time.After(time.Second):
+		_ = sock.Close()
+		t.Fatal("RPC hung after WriteMessage failed")
+	}
+
+	select {
+	case <-session.Disconnected():
+	case <-time.After(time.Second):
+		_ = sock.Close()
+		t.Fatal("session did not disconnect after WriteMessage failed")
+	}
+	assert.Equal(t, 0, session.pendingCallCount())
 }
